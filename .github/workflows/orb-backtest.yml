@@ -1,0 +1,56 @@
+# Manual, read-only: backtest of smart_bot's opening-range-breakout option rules (scripts/orb_backtest.py).
+name: orb-backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "orb, sell or stocks"
+        default: orb
+      history:
+        description: "use the 1-year Angel Nifty file from paper-state (yes/no)"
+        default: "no"
+      variants:
+        description: "variant letters (blank = script default)"
+        default: ""
+      account:
+        description: "starting account in Rs"
+        default: "30000"
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 1-year Nifty file
+        if: ${{ inputs.history == 'yes' }}
+        run: |
+          git fetch -q origin paper-state
+          git show origin/paper-state:reports/history/NIFTY_5m.csv > /tmp/NIFTY_5m.csv
+          echo "BARS_CSV=/tmp/NIFTY_5m.csv" >> "$GITHUB_ENV"
+      - run: python scripts/orb_backtest.py ${{ inputs.variants }}
+        if: ${{ inputs.script == 'orb' }}
+        env:
+          TZ: Asia/Kolkata
+          ACCOUNT: ${{ inputs.account }}
+      - run: python scripts/sell_backtest.py
+        if: ${{ inputs.script == 'sell' }}
+        env:
+          TZ: Asia/Kolkata
+      - name: stock scan backtest (Nifty 100 vs watchlist)
+        if: ${{ inputs.script == 'stocks' }}
+        run: |
+          git fetch -q origin paper-state
+          git show origin/paper-state:data/universe_nifty100.csv > /tmp/u.csv
+          UNIVERSE_CSV=/tmp/u.csv python scripts/stock_scan_backtest.py
+        env:
+          TZ: Asia/Kolkata

@@ -1,0 +1,48 @@
+# Manual, read-only: prints Yahoo Finance fundamentals for the Nifty 100 (plus any extra symbols)
+# as JSON in the job log. Used for stock research reports. No orders, no state changes.
+name: fundamentals
+
+on:
+  workflow_dispatch:
+    inputs:
+      extra:
+        description: "Extra NSE symbols, comma separated"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch fundamentals
+        env:
+          EXTRA: ${{ inputs.extra }}
+        run: |
+          git fetch -q origin paper-state && git show FETCH_HEAD:data/universe_nifty100.csv > /tmp/u.csv 2>/dev/null || true
+          python - <<'PY'
+          import csv, json, os, tempfile
+          from datetime import date
+          from pathlib import Path
+          from kitebot.universe import FALLBACK
+          from kitebot.value_bot import fetch_fundamentals
+          try:
+              syms = [r["Symbol"].strip() for r in csv.DictReader(open("/tmp/u.csv")) if r.get("Symbol")]
+          except Exception:
+              syms = []
+          syms = syms or list(FALLBACK)
+          syms += [s.strip().upper() for s in os.environ.get("EXTRA", "").split(",") if s.strip()]
+          out = fetch_fundamentals(list(dict.fromkeys(syms)), Path(tempfile.mkdtemp()), date.today())
+          print("FUNDAMENTALS_JSON_START")
+          print(json.dumps(out))
+          print("FUNDAMENTALS_JSON_END")
+          PY

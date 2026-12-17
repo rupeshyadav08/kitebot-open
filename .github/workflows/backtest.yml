@@ -1,0 +1,65 @@
+# Backtests the rules bot (stock_momentum) on ~6 years of real daily NSE prices (Yahoo Finance).
+# Run it from the Actions tab: "backtest" > Run workflow. Results appear on the run's summary page
+# and as a downloadable artifact. Claude's bot can't be backtested (it already knows past news).
+name: backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "Backtest from (YYYY-MM-DD)"
+        type: string
+        default: "2019-01-01"
+
+permissions:
+  contents: write
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TZ: Asia/Kolkata
+      LIVE_TRADING_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Download prices and backtest
+        run: |
+          set -o pipefail
+          cp .env.example .env
+          mkdir -p reports data
+          python -m kitebot universe --refresh || true
+          python -m kitebot fetch --symbol nifty100 --from 2018-01-01 2>&1 | grep -v -e Pandas4Warning -e pandas.pydata -e 'inplace=True' | tail -5
+          for mode in weekly daily; do
+            python -m kitebot backtest --strategy stock_momentum --source csv --from "${{ inputs.start }}" --rebalance $mode \
+              2>&1 | grep -v -e Pandas4Warning -e pandas.pydata -e 'inplace=True' | tee reports/backtest_$mode.txt
+          done
+      - name: Summary
+        if: always()
+        run: |
+          for mode in weekly daily; do
+            echo "## stock_momentum, $mode buying, from ${{ inputs.start }}" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat reports/backtest_$mode.txt >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no output)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backtest-reports
+          path: reports/
+
+      - name: Show latest results on the README
+        if: always()
+        run: |
+          python -m kitebot.readme backtest README.md reports/backtest_weekly.txt reports/backtest_daily.txt
+          git add README.md
+          if git -c user.name="kitebot" -c user.email="kitebot@users.noreply.github.com" \
+               commit -qm "Update README with backtest results"; then
+            for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 5; done
+          fi

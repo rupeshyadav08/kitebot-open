@@ -1,0 +1,13 @@
+.env
+state/
+data/
+reports/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+test/
+
+# logs written by the Angel One library (can contain login tokens)
+logs/
+*.log

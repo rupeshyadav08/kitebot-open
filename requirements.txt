@@ -1,0 +1,12 @@
+kiteconnect>=5.0
+pandas>=2.0
+numpy>=1.24
+python-dotenv>=1.0
+yfinance>=0.2.40   # optional free EOD/intraday data when using Kite Personal
+pytest>=7.0        # for running tests
+anthropic>=2.0     # only for the claude_picks experiment (needs ANTHROPIC_API_KEY)
+pydantic>=2.0
+smartapi-python   # Angel One live prices (data only)
+pyotp>=2.9
+logzero
+websocket-client

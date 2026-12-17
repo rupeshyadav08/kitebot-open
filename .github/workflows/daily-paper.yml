@@ -1,0 +1,124 @@
+# Runs both paper bots every weekday after the NSE close (about 16:17 IST), and a
+# morning news check for claude_picks (about 08:22 IST) that can only cancel queued
+# buys or exit holdings at the open.
+# PAPER ONLY: no broker login, no orders. Results are saved to the `paper-state` branch
+# (state/ = bot memory, reports/ = daily comparison and Claude's decisions).
+# Optional secret: ANTHROPIC_API_KEY (Settings > Secrets and variables > Actions) for claude_picks.
+name: daily-paper
+
+on:
+  # Manual runs only. For scheduled runs use a small VM (vm/setup.sh): GitHub often starts them late.
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Which run"
+        type: choice
+        options: [daily, premarket, intraday, options-check, sources-test, telegram-test, demo-buy, demo-sell]
+        default: daily
+      symbol:
+        description: "demo-buy only: stock to buy"
+        type: string
+        default: ZYDUSLIFE
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-paper
+  cancel-in-progress: false
+
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Restore paper state
+        run: |
+          if git fetch -q origin paper-state; then
+            git worktree add -q ../ps FETCH_HEAD
+            mkdir -p state reports data
+            cp -r ../ps/state/. state/ 2>/dev/null || true
+            cp -r ../ps/reports/. reports/ 2>/dev/null || true
+            cp ../ps/data/universe_nifty100.csv data/ 2>/dev/null || true
+          else
+            git worktree add -q --detach ../ps
+            git -C ../ps checkout -q --orphan paper-state
+            git -C ../ps rm -rfq .
+          fi
+
+      - name: Run daily paper bots
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          LIVE_TRADING_ENABLED: "false"
+          TZ: Asia/Kolkata
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -o pipefail
+          mkdir -p state reports data
+          cp .env.example .env
+          rm -f reports/daily_log.txt          # replaced by reports/daily_log.md
+          # GitHub can start scheduled runs hours late, so pick the job by the actual IST time,
+          # not by which schedule fired: before noon = morning check, otherwise evening run.
+          SCHED="${{ github.event.schedule }}"
+          if [ -n "${{ inputs.job }}" ]; then JOB="${{ inputs.job }}"
+          elif [ "$SCHED" = "0,15,30,45 4-9 * * 1-5" ] || [ "$SCHED" = "56 9 * * 1-5" ]; then JOB=intraday
+          elif [ "$(TZ=Asia/Kolkata date +%H)" -lt 12 ]; then JOB=premarket
+          else JOB=daily; fi
+          if [ "$JOB" = premarket ]; then LABEL="Morning check"; elif [ "$JOB" = telegram-test ]; then LABEL="Telegram test"; else LABEL="Evening run"; fi
+          ARGS=""; if [ "$JOB" = demo-buy ]; then ARGS="--symbol ${{ inputs.symbol }}"; LABEL="Demo buy"; fi
+          if [ "$JOB" = demo-sell ]; then LABEL="Demo sell"; fi
+          if [ "$JOB" = options-check ]; then LABEL="Options data check"; fi
+          NOW="$(TZ=Asia/Kolkata date '+%a %d %b %Y, %H:%M IST')"
+          if [ "$JOB" = sources-test ]; then
+            python -m kitebot sources-test 2>&1 | grep -v -e Pandas4Warning
+            cat reports/sources_test.md >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$JOB" = intraday ]; then
+            # Only log ticks where something happened, to keep the log readable
+            { python -m kitebot bot-tick; } 2>&1 \
+              | grep -v -e Pandas4Warning -e pandas.pydata -e 'inplace=True' | tee tick.txt
+            if grep -qE "BUY|SELL|rejected|view:" tick.txt; then
+              python -m kitebot.mdlog "Intraday tick, $NOW" reports/intraday_log.md < tick.txt > /dev/null
+            fi
+            exit 0
+          fi
+          { if [ "$JOB" = daily ]; then python -m kitebot bot-summary; elif [ "$JOB" = premarket ]; then echo "premarket: nothing to do (smart_bot only)"; else python -m kitebot "$JOB" $ARGS; fi; } 2>&1 \
+            | grep -v -e Pandas4Warning -e pandas.pydata -e 'inplace=True' \
+            | python -m kitebot.mdlog "$LABEL, $NOW" reports/daily_log.md
+
+      - name: Save paper state
+        if: always()
+        run: |
+          python -m kitebot.redact state reports
+          cd ../ps
+          git checkout -q -B paper-state
+          rm -rf state reports data && mkdir -p data
+          cp -r "$GITHUB_WORKSPACE/state" "$GITHUB_WORKSPACE/reports" .
+          cp "$GITHUB_WORKSPACE/data/universe_nifty100.csv" data/ 2>/dev/null || true
+          rm -f state/*.lock
+          git add -A
+          git -c user.name="kitebot" -c user.email="kitebot@users.noreply.github.com" \
+            commit -qm "paper run $(TZ=Asia/Kolkata date '+%F %H:%M IST')" || echo "nothing to save"
+          git push -q origin paper-state
+
+      - name: Show latest results on the README
+        if: always() && github.event.schedule != '0,15,30,45 4-9 * * 1-5' && github.event.schedule != '56 9 * * 1-5' && inputs.job != 'intraday' && inputs.job != 'options-check' && inputs.job != 'sources-test'
+        run: |
+          python -m kitebot.readme paper README.md reports/daily_log.md
+          git add README.md
+          if git -c user.name="kitebot" -c user.email="kitebot@users.noreply.github.com" \
+               commit -qm "Update README with latest paper results"; then
+            for i in 1 2 3; do git pull -q --rebase origin main && git push -q origin HEAD:main && break; sleep 5; done
+          fi

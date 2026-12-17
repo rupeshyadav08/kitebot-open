@@ -1,0 +1,42 @@
+# Manual, read-only: prints recent daily closes from Yahoo for the given NSE symbols. No orders, no state.
+name: prices
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "NSE symbols, comma separated (e.g. HDFCGOLD,HDFCSILVER)"
+        type: string
+        required: true
+      period:
+        description: "Yahoo period, e.g. 1mo, 3mo, 1y"
+        type: string
+        default: "1mo"
+
+permissions:
+  contents: read
+
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q yfinance pandas
+      - env:
+          SYMS: ${{ inputs.symbols }}
+          PERIOD: ${{ inputs.period }}
+        run: |
+          python - <<'PY'
+          import os, yfinance as yf
+          for s in [x.strip().upper() for x in os.environ["SYMS"].split(",") if x.strip()]:
+              t = s if s.startswith("^") or "." in s else s + ".NS"
+              d = yf.download(t, period=os.environ["PERIOD"], interval="1d", progress=False, auto_adjust=False)
+              if d.empty:
+                  print("PRICES", s, "no data"); continue
+              c = d["Close"].squeeze()
+              for ix, v in c.items():
+                  print("PRICES", s, ix.date(), round(float(v), 2))
+          PY
